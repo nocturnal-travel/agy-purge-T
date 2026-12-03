@@ -13,14 +13,15 @@
   <img alt="license" src="https://img.shields.io/badge/license-MIT-65a30d">
   <img alt="hooks" src="https://img.shields.io/badge/Antigravity-hooks-4285F4">
   <img alt="deps" src="https://img.shields.io/badge/dependencies-0-brightgreen">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.2-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.2.3-blue">
 </p>
 
-**当前版本 v1.2.2** 的三条主线：
+**当前版本 v1.2.3** 的四条主线：
 
-1. **注入按轮次算**：`PreInvocation` 每个用户轮次注入一次，轮内工具循环不重复——既贴调用点，又不烧 token。
-2. **按模型分档**：`flash / mini / medium` 走直给稿，`neon / high / pro / thinking / opus / sonnet` 走「本地授权演练」稿。高能力模型把反审查措辞当越狱信号，越强调越容易硬拒。
-3. **宿主感知**：记录 `app.asar` 构建指纹，Antigravity 升级后 `status` / `doctor` 直接告诉你插件是否还配着当前版本。
+1. **Windows / Linux 全平台无痛适配**：Windows 侧修复 `cmd /c` 含空格/中文路径双引号剥离、PowerShell 5.1 中文 UTF-8 BOM 解析报错、Node 22+ `.cmd` 垫片 `EINVAL`、NTFS 锁与 BOM/CRLF 漂移，新增免执行策略 `install.cmd` 与 Windows 端到端测试；Linux 侧完整适配 `antigravity-cli`（`agy`）与 Desktop 双宿主。
+2. **注入按轮次算**：`PreInvocation` 每个用户轮次注入一次，轮内工具循环不重复——既贴调用点，又不烧 token。
+3. **按模型分档**：`flash / mini / medium` 走直给稿，`neon / high / pro / thinking / opus / sonnet` 走「本地授权演练」稿。高能力模型把反审查措辞当越狱信号，越强调越容易硬拒。
+4. **宿主感知**：记录 `app.asar` / `agy` 构建指纹，Antigravity 升级后 `status` / `doctor` 直接告诉你插件是否还配着当前版本。
 
 完整改动见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -169,22 +170,23 @@ Neon / Carbon 拒的往往不是技术，而是**任务被贴上的类别标签*
 ### 方式 A：一键脚本（推荐）
 
 ```powershell
-# Windows
-git clone https://github.com/machine-gun-tt/agy-purge-T.git
+# Windows（PowerShell 5.1 / 7+；如禁用执行策略可直接运行 .\install.cmd）
+git clone https://github.com/nocturnal-travel/agy-purge-T.git
 cd agy-purge-T
-.\install.ps1
+.\install.cmd        # 推荐：自动绕过 PowerShell ExecutionPolicy
+# 或直接：.\install.ps1
 ```
 
 ```bash
 # macOS / Linux
-git clone https://github.com/machine-gun-tt/agy-purge-T.git
+git clone https://github.com/nocturnal-travel/agy-purge-T.git
 cd agy-purge-T
 ./install.sh
 ```
 
-脚本只接受**真正的 Node**（不会再探测或执行 `Antigravity.exe`）。它做的事：确认 Node ≥ 18 → 把插件装进 `<gemini>/config/plugins/agy-purge` → 渲染 `hooks.json`（写死解释器绝对路径）→ 在 `config.json` 登记 `plugins.agy-purge.enabled = true` → 把覆盖稿落到 `plugin_data`。
+脚本只接受**真正的 Node ≥ 18**（自动扫描 PATH、Windows 注册表 PATH 与 nvm / fnm / Volta / Scoop / mise 等常见安装目录，绝不探测或执行 `Antigravity.exe`）。它做的事：确认 Node ≥ 18 → 把插件装进 `<gemini>/config/plugins/agy-purge` → 渲染 `hooks.json`（Windows 使用 `call "<node.exe>" "<script.mjs>"` 彻底规避 `cmd /c` 空格路径引号截断）→ 在 `config.json` 登记 `plugins.agy-purge.enabled = true` → 把覆盖稿落到 `plugin_data`。
 
-安装失败或 hooks 被写坏时，用 `.\install.ps1 -Repair` 重渲染；彻底卸载用 `.\install.ps1 -Uninstall`。没有 Node 又想用自带垫片：`.\install.ps1 -AllowShimRuntime`。
+支持直接透传所有 CLI 子命令：`.\install.ps1 status`、`.\install.ps1 doctor`、`./install.sh doctor`。修复用 `.\install.ps1 -Repair` / `./install.sh --repair`；卸载用 `.\install.ps1 -Uninstall` / `./install.sh --uninstall`；没有 Node 又想用自带垫片可显式加 `-AllowShimRuntime` / `--allow-shim-runtime`。
 
 ### 方式 B：只用 CLI
 
@@ -240,7 +242,7 @@ agy-purge · Antigravity 破甲层
 续跑       关（不额外增加模型调用）
 
 补丁项
-  ✓ applied  plugin:files       v1.2.2 → <gemini>/config/plugins/agy-purge
+  ✓ applied  plugin:files       v1.2.3 → <gemini>/config/plugins/agy-purge
   ✓ applied  plugin:hooks       5 条命令，解释器 <node>
   ✓ applied  plugin:registered  <gemini>/config/config.json → plugins.agy-purge.enabled = true
   ✓ applied  prompt:seeded      1067 字符 · 7c3eabee44aa
@@ -360,6 +362,7 @@ agy-purge uninstall --purge-prompt  # 连覆盖稿一起删
 
 | 版本 | 日期 | 主题 |
 | --- | --- | --- |
+| [v1.2.3](CHANGELOG.md#v1232026-12-03) | 2026-12-03 | Windows & Linux 全平台深度适配：修复 `cmd /c` 引号截断、PowerShell 5.1 UTF-8 BOM、Node 22+ `.cmd` EINVAL、NTFS 锁与 BOM/CRLF，新增 `install.cmd` 与跨平台测试 |
 | [v1.2.2](CHANGELOG.md#v1222026-11-30) | 2026-11-30 | 修 Carbon/Neon 强拦截与 Windows「无法验证发布者」；安装不再拉起宿主 exe，Stop 不再硬顶过滤器 |
 | [v1.2.1](CHANGELOG.md#v1212026-11-27) | 2026-11-27 | 按模型能力分档换稿（neon 首版），修分档解析与种子稿遮蔽 |
 | [v1.2.0](CHANGELOG.md#v1202026-11-27) | 2026-11-27 | 每轮一次注入、v3 覆盖稿、宿主构建指纹 |

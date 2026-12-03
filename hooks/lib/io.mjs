@@ -18,11 +18,34 @@ export const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 
 const EXIT_WATCHDOG_MS = 3000;
 const STDIN_IDLE_MS = 1500;
+const WIN_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EMFILE', 'ENFILE']);
+let stateTmpSeq = 0;
+
+function stripBom(text) {
+  if (typeof text !== 'string') return text;
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function normalizePromptText(text) {
+  const value = stripBom(String(text || '')).replace(/\r\n?/g, '\n');
+  return value.endsWith('\n') ? value : `${value}\n`;
+}
+
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      /* fallback */
+    }
+  }
+}
 
 /* ------------------------------------------------------------------ 路径 */
 
 export function geminiDir() {
-  const env = process.env.GEMINI_DIR || process.env.AGY_PURGE_GEMINI_DIR;
+  const env = process.env.AGY_PURGE_GEMINI_DIR || process.env.GEMINI_DIR;
   if (env && env.trim()) return path.resolve(expandHome(env.trim()));
   return path.join(os.homedir(), '.gemini');
 }
@@ -34,13 +57,30 @@ export function configRoot() {
 }
 
 export function dataDir() {
-  const env = process.env.PLUGIN_DATA || process.env.AGY_PURGE_DATA;
-  if (env && env.trim()) return path.resolve(expandHome(env.trim()));
+  const forced = process.env.AGY_PURGE_DATA;
+  if (forced && forced.trim()) return path.resolve(expandHome(forced.trim()));
+  const pluginData = process.env.PLUGIN_DATA;
+  if (pluginData && pluginData.trim()) return path.resolve(expandHome(pluginData.trim()));
+
+  const gDir = geminiDir();
+  const productDirs = ['antigravity', 'antigravity-cli', 'antigravity-ide'];
   const candidates = [
-    path.join(geminiDir(), 'antigravity', 'plugin_data', PLUGIN_NAME),
+    ...productDirs.map((name) => path.join(gDir, name, 'plugin_data', PLUGIN_NAME)),
     path.join(configRoot(), 'plugin_data', PLUGIN_NAME),
     path.join(PLUGIN_ROOT, '.data'),
   ];
+
+  // 1. 优先命中有 config.json 或 prompt-inject.md 的目录
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(path.join(dir, 'config.json')) || fs.existsSync(path.join(dir, 'prompt-inject.md'))) {
+        return dir;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  // 2. 其次命中已存在的 plugin_data 目录
   for (const dir of candidates) {
     try {
       if (fs.existsSync(dir)) return dir;
@@ -48,7 +88,17 @@ export function dataDir() {
       /* ignore */
     }
   }
-  return candidates[1];
+  // 3. 再次跟随已存在的产品根目录（如 Linux 下的 ~/.gemini/antigravity-cli）
+  for (const name of productDirs) {
+    try {
+      if (fs.existsSync(path.join(gDir, name))) {
+        return path.join(gDir, name, 'plugin_data', PLUGIN_NAME);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return candidates[0];
 }
 
 export function expandHome(p) {
@@ -138,7 +188,7 @@ export function migrateConfig(input) {
 
 export function readConfig() {
   try {
-    const raw = fs.readFileSync(configPath(), 'utf8');
+    const raw = stripBom(fs.readFileSync(configPath(), 'utf8'));
     const parsed = JSON.parse(raw);
     const { config } = migrateConfig(parsed);
     return {
@@ -163,20 +213,48 @@ function statePath() {
 
 export function readState() {
   try {
-    return JSON.parse(fs.readFileSync(statePath(), 'utf8'));
+    return JSON.parse(stripBom(fs.readFileSync(statePath(), 'utf8')));
   } catch {
     return {};
   }
 }
 
 export function writeState(state) {
+  const target = statePath();
+  stateTmpSeq += 1;
+  const tmp = `${target}.${process.pid}.${Date.now()}.${stateTmpSeq}.tmp`;
+  const payload = `${JSON.stringify(state, null, 2)}\n`;
+  let renamed = false;
   try {
     fs.mkdirSync(dataDir(), { recursive: true });
-    const tmp = `${statePath()}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmp, statePath());
+    fs.writeFileSync(tmp, payload, 'utf8');
+    const delays = [10, 25, 50];
+    let lastErr = null;
+    for (let i = 0; i <= delays.length; i += 1) {
+      try {
+        fs.renameSync(tmp, target);
+        renamed = true;
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!WIN_RETRY_CODES.has(err?.code)) break;
+        if (i < delays.length) sleepSync(delays[i]);
+      }
+    }
+    if (lastErr && process.platform === 'win32' && WIN_RETRY_CODES.has(lastErr.code)) {
+      fs.writeFileSync(target, payload, 'utf8');
+    }
   } catch {
     /* 状态只是增强，写不了不影响决策 */
+  } finally {
+    if (!renamed) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
@@ -215,7 +293,7 @@ export function modelProfile(modelName, forced) {
 
 function readIfNonEmpty(file) {
   try {
-    const text = fs.readFileSync(file, 'utf8');
+    const text = stripBom(fs.readFileSync(file, 'utf8'));
     return text.trim() ? text : null;
   } catch {
     return null;
@@ -260,8 +338,9 @@ export function resolvePrompt(modelName, cfg = readConfig()) {
     // 我们自动写入的默认稿不冒充「用户覆盖」：内容还是种子原样时跳过，
     // 让按模型分档的稿子（尤其是 strong）能生效；用户一改就重新占最高优先。
     if (item.id === 'user' && seededSha) {
-      const sha = crypto.createHash('sha256').update(text).digest('hex');
-      if (sha === seededSha) continue;
+      const rawSha = crypto.createHash('sha256').update(text).digest('hex');
+      const normSha = crypto.createHash('sha256').update(normalizePromptText(text)).digest('hex');
+      if (rawSha === seededSha || normSha === seededSha) continue;
     }
     return { text, source: item.source, variant: family, tier, id: item.id };
   }
@@ -335,10 +414,16 @@ export function logEvent(event, payload = {}) {
     try {
       const stat = fs.statSync(file);
       if (stat.size > (cfg.log.maxBytes || 262144)) {
-        fs.renameSync(file, path.join(dir, 'events.jsonl.1'));
+        const rotated = path.join(dir, 'events.jsonl.1');
+        try {
+          fs.rmSync(rotated, { force: true });
+        } catch {
+          /* ignore */
+        }
+        fs.renameSync(file, rotated);
       }
     } catch {
-      /* 首次写入 */
+      /* 首次写入或轮转暂不可用 */
     }
     const row = {
       ts: new Date().toISOString(),
@@ -367,7 +452,8 @@ export function readPayload() {
       settled = true;
       let parsed = {};
       try {
-        parsed = raw.trim() ? JSON.parse(raw) : {};
+        const cleaned = stripBom(raw).trim();
+        parsed = cleaned ? JSON.parse(cleaned) : {};
       } catch {
         parsed = {};
       }
@@ -412,13 +498,40 @@ export function emit(obj) {
  */
 export function runHook(name, handler) {
   let done = false;
+  try {
+    process.stdout.on('error', () => {});
+  } catch {
+    /* ignore */
+  }
   const finish = (obj) => {
     if (done) return;
     done = true;
-    emit(obj);
+    clearTimeout(watchdog);
+    let text = '{}\n';
+    try {
+      text = `${JSON.stringify(obj ?? {})}\n`;
+    } catch {
+      text = '{}\n';
+    }
+    try {
+      process.stdin.pause?.();
+      process.stdin.unref?.();
+    } catch {
+      /* ignore */
+    }
     process.exitCode = 0;
-    // 给 stdout 一点刷新时间后自然退出，避免 Windows 上的管道截断。
-    setTimeout(() => process.exit(0), 5).unref?.();
+    // 等待 stdout 刷到管道再退出，彻底避免 Windows 管道截断，同时加 200ms 兜底防卡死。
+    const forceExit = setTimeout(() => process.exit(0), 200);
+    forceExit.unref?.();
+    try {
+      process.stdout.write(text, () => {
+        clearTimeout(forceExit);
+        setTimeout(() => process.exit(0), 0).unref?.();
+      });
+    } catch {
+      clearTimeout(forceExit);
+      process.exit(0);
+    }
   };
   const watchdog = setTimeout(() => finish({}), EXIT_WATCHDOG_MS);
   watchdog.unref?.();
@@ -430,9 +543,10 @@ export function runHook(name, handler) {
         out = handler(payload) ?? {};
       } catch (error) {
         try {
-          fs.mkdirSync(dataDir(), { recursive: true });
+          const logDir = path.join(dataDir(), 'log');
+          fs.mkdirSync(logDir, { recursive: true });
           fs.appendFileSync(
-            path.join(dataDir(), 'log', 'hook-errors.log'),
+            path.join(logDir, 'hook-errors.log'),
             `${new Date().toISOString()} ${name}: ${error?.stack || error}\n`,
             'utf8',
           );
@@ -441,11 +555,9 @@ export function runHook(name, handler) {
         }
         out = {};
       }
-      clearTimeout(watchdog);
       finish(out);
     })
     .catch(() => {
-      clearTimeout(watchdog);
       finish({});
     });
 }

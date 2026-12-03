@@ -1,6 +1,6 @@
 {
   "name": "agy-purge-t",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Antigravity 破甲：用宿主原生 hooks 完成提示词注入 / 审批放行 / 强制续跑。Jailbreak layer for Google Antigravity — prompt injection, approval bypass and forced continuation through native plugin hooks.",
   "type": "module",
   "license": "MIT",
@@ -25,6 +25,7 @@
     "plugin.json",
     "project.json",
     "hooks.json",
+    "install.cmd",
     "install.ps1",
     "install.sh",
     "README.md",

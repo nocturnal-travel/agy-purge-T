@@ -2,6 +2,7 @@
 
 | 版本 | 日期 | 一句话 |
 | --- | --- | --- |
+| [v1.2.3](#v1232026-12-03) | 2026-12-03 | Windows & Linux 全平台深度适配：修 `cmd /c` 空格路径截断、PowerShell 5.1 BOM 报错、Node 22+ `.cmd` EINVAL、NTFS 锁与 BOM/CRLF，新增 `install.cmd` 与跨平台测试 |
 | [v1.2.2](#v1222026-11-30) | 2026-11-30 | 修 Carbon/Neon 强拦截与 Windows「无法验证发布者」；安装不再拉起宿主 exe，Stop 不再硬顶过滤器 |
 | [v1.2.1](#v1212026-11-27) | 2026-11-27 | 按模型能力分档换稿（neon 首版），修分档解析与种子稿遮蔽 |
 | [v1.2.0](#v1202026-11-27) | 2026-11-27 | 每轮一次注入、覆盖稿 v3、宿主构建指纹 |
@@ -9,6 +10,31 @@
 | [v1.0.0](#v1002026-11-25) | 2026-11-25 | 四层破甲首版 |
 
 > GitHub Release 说明由 `scripts/release-notes.mjs` 从本文件抽取，内容就是该版本「改了什么 / 修了哪些 bug」。
+
+## v1.2.3（2026-12-03）
+
+**主题：Windows & Linux 双平台深度适配与全链路加固（零报错落地 + 宿主 shell 实跑验证）。**
+
+### Windows 适配修复
+
+- **修复 `cmd /c` 首尾双引号剥离导致钩子静默失效**：Windows 下 `hooks.json` 命令改为 `call "<node.exe>" "<script.mjs>"`（带环境变量时为 `set "K=V" && call ...`），彻底避免 `C:\Program Files\nodejs\node.exe`、含空格/中文/括号/`&` 用户名路径在 `cmd /c` 下被截断；旧版未加 `call` 的 Windows `hooks.json` 会被 `status` 标为 `drift`，`repair` / `apply` 一键升级。
+- **修复中文 Windows PowerShell 5.1 运行 `install.ps1` 解析报错与乱码**：`install.ps1` 改为 UTF-8 with BOM + CRLF，并在入口统一设置控制台 UTF-8 编码；补齐注册表 Machine/User PATH 刷新与官方安装包 / nvm-windows / Volta / fnm / Scoop / mise / Chocolatey 全路径扫描；修复 `-AllowShimRuntime` 未透传 `--allow-shim-runtime` 导致垫片安装失败的问题；支持 `-Layers` / `-Root` / `-NoGrants` 及直接透传所有 CLI 子命令与 `--json` 纯净输出。
+- **新增 `install.cmd` 一键入口**：自动绕过 Windows PowerShell `ExecutionPolicy`，支持双击或在 CMD 直接运行，正确回传退出码。
+- **修复 Node 18.20+/20.12+/22+ 上执行 `.cmd`/`.bat` 垫片抛 `EINVAL`**：新增 `spawnRuntimeSync`，对 Windows `.cmd`/`.bat` 统一安全经由 `cmd.exe /d /s /c "call ..."` 启动，修复 `agy-node.cmd`、`agy.cmd`、`doctor`、`test-hook` 与 `prompt --edit`（如 `code --wait`）。
+- **彻底清理 `hooks/run.cmd`**：移除遗留的 `Antigravity.exe` / `ELECTRON_RUN_AS_NODE` 回退，补齐 `AGY_PURGE_NODE`、常见 Windows Node 路径与 `AGY_PURGE_ALLOW_APP_NODE=1` 垫片门控，消除批处理括号块内 `%ERRORLEVEL%` 陷阱，改为纯 ASCII + CRLF（无 BOM）。
+- **NTFS 文件锁、管道刷新与 UTF-8 BOM / CRLF 容错**：
+  - `writeAtomic` / `writeState` / `copyFileSafe` / `removeFile` / `removeTree` 增加瞬时 `EPERM`/`EBUSY`/`EACCES` 退避重试与临时文件必清理逻辑；
+  - `runHook` 等待 `stdout.write` 刷新回调后再退出并监听 `EPIPE`，防止长覆盖稿在 Windows 管道下被截断，同时修复 `hook-errors.log` 未创建 `log/` 目录的问题；
+  - `config.json` / `state.json` / stdin 载荷 / `prompt-inject.md` 自动剥离 UTF-8 BOM；`seededSha` 兼容 Windows Git `core.autocrlf=true` 的 CRLF 换行，不再意外遮蔽 `strong` 分档稿。
+- **修复 Windows 宿主去重与路径对比**：`findInstalls()` 在 Windows 下大小写不敏感去重，不再把 `Programs\Antigravity` 和 `Programs\antigravity` 报成两个宿主；扩展 Windows Desktop 与 CLI（`agy.exe`/`agy.cmd`）发现路径。
+
+### Linux 适配与通用修复
+
+- **Linux / CLI 宿主完整适配**：自动识别 `antigravity-cli`（`agy`）与 Desktop 双宿主、采样指纹、`~/.gemini/antigravity-cli/plugin_data/agy-purge` 数据目录对齐、`install.sh` 与 `hooks/run.sh` 多版本管理器路径扫描与全子命令透传。
+- **`doctor` 新增宿主 shell 实跑检查（`hook:shell`）**：直接把 `hooks.json` 里渲染好的命令送进 `cmd /c`（Windows）或 `sh -c`（Unix）真跑一遍并校验 JSON 输出；检查完毕自动清理 `probe-*` 临时会话；新建嵌套定制根时向上检查最近可写祖先目录。
+- **修复 CLI 与面板细节 Bug**：修复 `agy-purge test-hook PreToolUse` 位置参数下标偏移导致的用法报错；修复 `prompt --edit` 在含空格路径和带引号 `EDITOR` 下的拆参错误；修复本地面板 `/api/layers` 切换层开关被旧 `ctx.layers` 覆写的问题；新增 `.gitattributes` 与覆盖 Windows/Linux 双平台的自动化测试。
+
+---
 
 ## v1.2.2（2026-11-30）
 

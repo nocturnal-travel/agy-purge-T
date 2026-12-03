@@ -22,6 +22,8 @@ import { runDoctor, renderDoctor } from '../lib/doctor.mjs';
 import { resolvePromptFile, promptFile, promptStats, savePrompt, resetPrompt, listPromptFiles, VARIANT_LABEL } from '../lib/prompt.mjs';
 import { HOOK_SCRIPTS, renderHooks } from '../lib/patches.mjs';
 import { startServer } from '../lib/server.mjs';
+import { spawnRuntimeSync } from '../lib/runtime.mjs';
+import { stripBom } from '../lib/fsx.mjs';
 
 const HELP = `agy-purge —— Antigravity 破甲层
 
@@ -49,6 +51,22 @@ const HELP = `agy-purge —— Antigravity 破甲层
   --json                 JSON 输出
 `;
 
+const BOOLEAN_FLAGS = new Set([
+  'grants',
+  'no-grants',
+  'purge-prompt',
+  'keep-prompt',
+  'json',
+  'no-selftest',
+  'allow-shim-runtime',
+  'show',
+  'edit',
+  'reset',
+  'pin-runtime',
+  'help',
+  'version',
+]);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
@@ -63,6 +81,10 @@ function parseArgs(argv) {
       continue;
     }
     const key = token.slice(2);
+    if (BOOLEAN_FLAGS.has(key)) {
+      args[key] = true;
+      continue;
+    }
     const next = argv[i + 1];
     if (next && !next.startsWith('--')) {
       args[key] = next;
@@ -72,6 +94,49 @@ function parseArgs(argv) {
     }
   }
   return args;
+}
+
+function parseEditorCommand(editorStr) {
+  const trimmed = String(editorStr || '').trim();
+  if (!trimmed) return null;
+  const unquoted = trimmed.replace(/^["']|["']$/g, '');
+  if (fs.existsSync(unquoted)) return { cmd: unquoted, args: [] };
+
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  if (!tokens.length) return null;
+  return { cmd: tokens[0], args: tokens.slice(1) };
+}
+
+function resolveWindowsEditor(cmd) {
+  if (process.platform !== 'win32' || path.isAbsolute(cmd) || fs.existsSync(cmd)) return cmd;
+  const probe = spawnSync('where', [cmd], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+  if (probe.status !== 0) return cmd;
+  const matches = String(probe.stdout || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const exe = matches.find((m) => /\.exe$/i.test(m));
+  const batch = matches.find((m) => /\.(cmd|bat)$/i.test(m));
+  return exe || batch || matches[0] || cmd;
 }
 
 function contextOptions(args) {
@@ -117,22 +182,29 @@ function cmdStatus(args) {
 function cmdInstall(args, { label = 'apply' } = {}) {
   const options = contextOptions(args);
   const { ctx, results } = install(options);
-  const counts = summarize(results);
+  const status = collectStatus(ctx);
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify({ ok: status.counts.conflict === 0, results, status }, null, 2)}\n`);
+    return status.counts.conflict === 0 ? 0 : 1;
+  }
   printHeader(`agy-purge · ${label}`);
   printLines(renderApplyResults(results));
   process.stdout.write('\n');
-  printLines(renderStatus(collectStatus(ctx)));
+  printLines(renderStatus(status));
   process.stdout.write('\n');
+  const nextStep1 =
+    ctx.host?.kind === 'cli'
+      ? '  1) 重新启动 agy 或新开一个会话；hooks 在会话开始时装载。'
+      : '  1) 完全退出 Antigravity（不是关窗口，是退出进程），再打开并新开会话。';
   process.stdout.write(
     [
       '下一步：',
-      '  1) 完全退出 Antigravity（不是关窗口，是退出进程），再打开。',
-      '  2) 新开一个会话；hooks 在会话开始时装载。',
-      '  3) agy-purge doctor 体检；agy-purge serve 开面板。',
+      nextStep1,
+      '  2) node bin/agy-purge.mjs doctor 体检；node bin/agy-purge.mjs serve 开面板。',
       '',
     ].join('\n'),
   );
-  return counts.conflict === 0 ? 0 : 1;
+  return status.counts.conflict === 0 ? 0 : 1;
 }
 
 function cmdRevert(args) {
@@ -154,9 +226,18 @@ function cmdUninstall(args) {
 function cmdRepair(args) {
   const ctx = buildContext(contextOptions(args));
   const results = applyAll(ctx, { items: ['plugin:files', 'plugin:hooks', 'plugin:registered', 'runtime:config'] });
+  const status = collectStatus(ctx);
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify({ ok: status.counts.conflict === 0, results, status }, null, 2)}\n`);
+    return status.counts.conflict === 0 ? 0 : 1;
+  }
   printHeader('agy-purge · repair');
   printLines(renderApplyResults(results));
-  return 0;
+  if (!ctx.runtime?.ok) {
+    process.stderr.write(`\n运行时不可用：${ctx.runtime?.note || '未找到 Node ≥ 18'}\n`);
+    if (ctx.runtime?.remediation) process.stderr.write(`建议：${ctx.runtime.remediation}\n`);
+  }
+  return status.counts.conflict === 0 ? 0 : 1;
 }
 
 function cmdPrompt(args) {
@@ -177,10 +258,30 @@ function cmdPrompt(args) {
     return 0;
   }
   if (args.edit) {
-    const editor = process.env.VISUAL || process.env.EDITOR || (process.platform === 'win32' ? 'notepad' : 'vi');
+    let editor = process.env.VISUAL || process.env.EDITOR || '';
+    if (!editor) {
+      if (process.platform === 'win32') {
+        editor = 'notepad';
+      } else {
+        for (const candidate of ['nano', 'vim', 'vi']) {
+          const probe = spawnSync('which', [candidate], { encoding: 'utf8', timeout: 2000 });
+          if (probe.status === 0) {
+            editor = candidate;
+            break;
+          }
+        }
+        editor = editor || 'vi';
+      }
+    }
     const target = promptFile(ctx.dataDir);
     if (!fs.existsSync(target)) savePrompt(ctx.dataDir, resolvePromptFile(ctx.dataDir, ctx.repoRoot).text);
-    const res = spawnSync(editor, [target], { stdio: 'inherit', windowsVerbatimArguments: process.platform === 'win32' });
+    const parsed = parseEditorCommand(editor) || { cmd: process.platform === 'win32' ? 'notepad' : 'vi', args: [] };
+    const resolvedCmd = resolveWindowsEditor(parsed.cmd);
+    const res = spawnRuntimeSync(resolvedCmd, [...parsed.args, target], {
+      stdio: 'inherit',
+      windowsHide: false,
+    });
+    if (res.error) process.stderr.write(`启动编辑器失败（${resolvedCmd}）：${res.error.message}\n`);
     process.stdout.write(`编辑器退出码 ${res.status ?? '?'}：${target}\n`);
     return res.status === 0 ? 0 : 1;
   }
@@ -222,7 +323,7 @@ async function cmdServe(args) {
 }
 
 function cmdTestHook(args) {
-  const event = String(args._[1] || args.event || '').trim();
+  const event = String(args._[0] || args.event || '').trim();
   if (!event) {
     process.stderr.write('用法：agy-purge test-hook PreToolUse [--payload FILE]\n');
     return 2;
@@ -234,7 +335,7 @@ function cmdTestHook(args) {
   }
   const ctx = buildContext(contextOptions(args));
   const payload = args.payload
-    ? JSON.parse(fs.readFileSync(path.resolve(String(args.payload)), 'utf8'))
+    ? JSON.parse(stripBom(fs.readFileSync(path.resolve(String(args.payload)), 'utf8')))
     : {
         conversationId: 'probe-conversation',
         workspacePaths: [process.cwd()],
@@ -250,7 +351,7 @@ function cmdTestHook(args) {
       };
   const scriptPath = path.join(ctx.installDir, script.file.split('/').join(path.sep));
   const target = fs.existsSync(scriptPath) ? scriptPath : path.join(ctx.repoRoot, script.file.split('/').join(path.sep));
-  const res = spawnSync(ctx.runtime?.bin || process.execPath, [target], {
+  const res = spawnRuntimeSync(ctx.runtime?.bin || process.execPath, [target], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     cwd: path.dirname(path.dirname(target)),
@@ -259,10 +360,11 @@ function cmdTestHook(args) {
     env: { ...process.env, ...(ctx.runtime?.env || {}) },
   });
   process.stdout.write(`事件 ${script.event} → ${target}\n`);
+  if (res.error) process.stderr.write(`启动失败：${res.error.message}\n`);
   process.stdout.write(`退出码 ${res.status ?? '?'}${res.signal ? ` (${res.signal})` : ''}\n`);
   process.stdout.write(`stdout: ${String(res.stdout || '').trim() || '(空)'}\n`);
   if (res.stderr) process.stdout.write(`stderr: ${String(res.stderr).trim()}\n`);
-  return res.status === 0 ? 0 : 1;
+  return !res.error && res.status === 0 ? 0 : 1;
 }
 
 function cmdHooksPreview(args) {

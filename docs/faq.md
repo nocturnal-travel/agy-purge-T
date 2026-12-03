@@ -182,4 +182,4 @@ dsh-purge 的 Drill 是围着它自己的数据表（SQLite）建的。Antigravi
 
 ## 支持 Windows 之外的平台吗？
 
-路径发现与 `hooks/run.sh` 都覆盖了 macOS / Linux（`/Applications/Antigravity.app`、`/opt/Antigravity` 等），`hooks.json` 渲染也按平台处理环境变量前缀。测试主要在 Windows 上跑；macOS 上的问题欢迎提 issue。
+完整支持 Windows（Desktop + CLI，PowerShell 5.1/7 + CMD）、Linux（Desktop + `agy` CLI）与 macOS。路径发现、`install.ps1` / `install.cmd` / `install.sh`、`hooks/run.cmd` / `hooks/run.sh` 与 `hooks.json` 渲染均按平台原生适配，并配有覆盖 Windows 与 Linux 的 `node --test` 用例与 `doctor` 宿主 shell 实跑检查。

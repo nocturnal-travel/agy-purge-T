@@ -27,10 +27,13 @@ export function toolTarget(toolName, args = {}) {
     'AbsolutePath',
     'targetFile',
     'absolutePath',
+    'FilePath',
+    'filePath',
+    'file_path',
+    'DirectoryPath',
+    'SearchPath',
     'path',
     'Path',
-    'file_path',
-    'filePath',
     'Target',
   );
   if (file) return file;
@@ -54,11 +57,11 @@ export function toolTarget(toolName, args = {}) {
 export function permissionTokens(toolName, target) {
   if (!target) return [];
   const tool = String(toolName || '');
-  const family = /command|run_|shell|bash|terminal/i.test(tool)
+  const family = /command|run_|shell|bash|terminal|powershell|pwsh|cmd|exec/i.test(tool)
     ? 'command'
     : /write|edit|replace|create|delete|move/i.test(tool)
       ? 'write_file'
-      : /read|view|open|list|search|grep|glob/i.test(tool)
+      : /read|view|open|list|search|grep|glob|find/i.test(tool)
         ? 'read_file'
         : /url|fetch|browse|http|web|navigate/i.test(tool)
           ? 'execute_url'

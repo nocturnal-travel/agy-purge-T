@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { buildContext, install, statusAll, uninstall } from '../lib/install.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { writeAtomic } from '../lib/fsx.mjs';
+import { collectStatus } from '../lib/report.mjs';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function sandbox() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-inst-'));
@@ -177,3 +182,62 @@ test('hooks 指向宿主 exe 时报 conflict，repair 后恢复', () => {
   assert.equal(after.state, 'applied');
   assert.doesNotMatch(fs.readFileSync(hooksFile, 'utf8'), /Antigravity\.exe/);
 });
+
+test('未安装时 status 不误报「配置为旧版，待迁移」', () => {
+  const { root } = sandbox();
+  const status = collectStatus(buildContext({ root }));
+  assert.equal(status.behavior.strategy, 'turn');
+  assert.equal(status.behavior.needsMigration, false);
+});
+
+if (process.platform !== 'win32') {
+  test('install.sh 默认执行安装、支持 --repair / --uninstall / status / doctor', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sh-'));
+    const gemDir = path.join(base, 'gemini');
+    fs.mkdirSync(path.join(gemDir, 'config'), { recursive: true });
+    fs.mkdirSync(path.join(gemDir, 'antigravity-cli'), { recursive: true });
+    const env = {
+      ...process.env,
+      AGY_PURGE_GEMINI_DIR: gemDir,
+      NO_COLOR: '1',
+    };
+    delete env.AGY_PURGE_DATA;
+    delete env.PLUGIN_DATA;
+    delete env.ANTIGRAVITY_CONFIG_DIR;
+    delete env.GEMINI_CONFIG_DIR;
+
+    const runSh = (args) =>
+      spawnSync(path.join(REPO, 'install.sh'), args, {
+        cwd: REPO,
+        encoding: 'utf8',
+        timeout: 20000,
+        env,
+      });
+
+    // 默认无参即安装
+    const inst = runSh([]);
+    assert.equal(inst.status, 0, `install.sh 失败：${inst.stderr}\n${inst.stdout}`);
+    const installDir = path.join(gemDir, 'config', 'plugins', 'agy-purge');
+    const dataDir = path.join(gemDir, 'antigravity-cli', 'plugin_data', 'agy-purge');
+    assert.ok(fs.existsSync(path.join(installDir, 'hooks.json')), '应生成 hooks.json');
+    assert.ok(fs.existsSync(path.join(dataDir, 'config.json')), '应写入 antigravity-cli/plugin_data');
+    assert.ok(fs.existsSync(path.join(dataDir, 'prompt-inject.md')), '应落盘覆盖稿');
+
+    // doctor 应全部通过
+    const doc = runSh(['doctor', '--json']);
+    assert.equal(doc.status, 0, `doctor 失败：${doc.stderr}\n${doc.stdout}`);
+    const jsonStart = doc.stdout.indexOf('{');
+    const report = JSON.parse(doc.stdout.slice(jsonStart));
+    assert.equal(report.ok, true, `doctor 有失败项：${JSON.stringify(report.checks)}`);
+
+    // --repair 正常退出
+    const rep = runSh(['--repair']);
+    assert.equal(rep.status, 0, `repair 失败：${rep.stderr}\n${rep.stdout}`);
+
+    // --uninstall 清理安装目录
+    const uninst = runSh(['--uninstall', '--purge-prompt']);
+    assert.equal(uninst.status, 0, `uninstall 失败：${uninst.stderr}\n${uninst.stdout}`);
+    assert.equal(fs.existsSync(installDir), false, '卸载后应删除插件目录');
+    assert.equal(fs.existsSync(path.join(dataDir, 'prompt-inject.md')), false, '--purge-prompt 应删除覆盖稿');
+  });
+}
