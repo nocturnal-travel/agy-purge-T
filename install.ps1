@@ -1,4 +1,4 @@
-﻿﻿<#
+﻿<#
 .SYNOPSIS
   agy-purge 一键安装 / 修复 / 卸载 / CLI 入口（Windows PowerShell 5.1 & 7+）
 
@@ -135,13 +135,14 @@ function Resolve-NodeRuntime {
   }
 
   # 1. 当前会话 PATH 上的全部 node（优先 .exe，跳过低于 v18 的版本）
-  $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $seen = @{}
   $pathHits = @()
   foreach ($cmdName in @('node.exe', 'node')) {
     $cmds = Get-Command $cmdName -CommandType Application -All -ErrorAction SilentlyContinue
     if ($cmds) {
       foreach ($c in $cmds) {
-        if ($c.Source -and $seen.Add($c.Source)) {
+        if ($c.Source -and -not $seen.ContainsKey($c.Source)) {
+          $seen[$c.Source] = $true
           $pathHits += $c.Source
         }
       }
@@ -209,7 +210,8 @@ function Resolve-NodeRuntime {
   )
 
   foreach ($cand in $candidates) {
-    if ($cand -and $seen.Add($cand)) {
+    if ($cand -and -not $seen.ContainsKey($cand)) {
+      $seen[$cand] = $true
       $major = Get-NodeMajor $cand
       if ($major -ge 18) {
         return @{ Path = $cand; Note = "系统路径 · v$major"; Shim = $false }
@@ -240,17 +242,17 @@ function Resolve-NodeRuntime {
     }
   }
 
-  throw @"
+  throw @'
 未找到可用的 Node.js（>= 18）。
 
 请任选其一：
   1. 安装 Node.js 18+：https://nodejs.org  （或 winget install OpenJS.NodeJS.LTS）
-  2. 已有 Node 但不在 PATH：`$env:AGY_PURGE_NODE = 'C:\path\to\node.exe'`
+  2. 已有 Node 但不在 PATH：$env:AGY_PURGE_NODE = 'C:\path\to\node.exe'
   3. 不想装 Node：加 -AllowShimRuntime 使用 Antigravity 自带垫片
      （注意：它内部会拉起 Antigravity.exe，可能弹「无法验证发布者」）
 
 未做任何改动。
-"@
+'@
 }
 
 $knownCommands = @(

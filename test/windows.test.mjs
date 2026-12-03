@@ -65,8 +65,10 @@ test('Windows / Unix 脚本编码与换行规范（PowerShell 5.1 BOM + CMD ASCI
   assert.equal(ps1Bytes[0], 0xef, 'install.ps1 必须带 UTF-8 BOM（兼容中文 Windows PowerShell 5.1）');
   assert.equal(ps1Bytes[1], 0xbb);
   assert.equal(ps1Bytes[2], 0xbf);
+  assert.equal(ps1Bytes.subarray(3, 5).toString('ascii'), '<#', 'install.ps1 BOM 后必须紧接 <#，严禁双 BOM');
   assert.ok(ps1Bytes.includes('\r\n'), 'install.ps1 应使用 CRLF');
-  const ps1Text = ps1Bytes.toString('utf8');
+  const ps1Text = ps1Bytes.subarray(3).toString('utf8');
+  assert.equal(ps1Text.includes('\uFEFF'), false, 'install.ps1 正文中不得残留多余 BOM');
   assert.match(ps1Text, /OutputEncoding/, 'install.ps1 应设置控制台 UTF-8 编码');
   assert.match(ps1Text, /--allow-shim-runtime/, 'install.ps1 应向 CLI 透传 --allow-shim-runtime');
 
